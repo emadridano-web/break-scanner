@@ -55,7 +55,7 @@
         <button class="btn btn-dark btn-sm fw-bold shadow-sm px-3 py-2" onclick="openDashboardAuth()">
           <i class="fa-solid fa-chart-pie me-1 text-warning"></i>Dashboard
         </button>
-        <div class="mt-1"><small class="badge bg-danger">v39 Dash Cam + No Duplicate Reg</small></div>
+        <div class="mt-1"><small class="badge bg-danger">v40 Full Updated</small></div>
       </div>
     </div>
   </header>
@@ -183,7 +183,7 @@
     </div>
   </div>
 
-  <!-- Supervisor Login Modal (WITH LIVE FACE CAMERA) -->
+  <!-- Supervisor Login Modal -->
   <div class="modal fade" id="pinModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
       <div class="modal-content border-danger shadow-lg">
@@ -192,7 +192,6 @@
           <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
         </div>
         <div class="modal-body text-center p-3">
-          <!-- Always visible camera container for Supervisor Face Scan / Registration -->
           <div id="faceCameraSection" class="mb-2">
             <div class="face-cam-wrap" id="supFaceWrap"><video id="faceVideo" autoplay muted playsinline></video></div>
             <div id="faceStatusText" class="fw-bold text-primary small mb-2">Starting supervisor camera...</div>
@@ -204,13 +203,13 @@
             <div id="pinError" class="text-danger small fw-bold mb-2 d-none"></div>
             <div class="d-grid gap-2">
               <button class="btn btn-danger fw-bold" onclick="verifyDashboardPin()"><i class="fa-solid fa-unlock me-1"></i>Open Dashboard (PIN)</button>
-              <button class="btn btn-dark fw-bold" onclick="startFaceRegistration()"><i class="fa-solid fa-user-plus me-1 text-warning"></i>Register Supervisor Face (1x Only)</button>
+              <button class="btn btn-dark fw-bold" onclick="startFaceRegistration()"><i class="fa-solid fa-user-plus me-1 text-warning"></i>Register Supervisor Face (Max 5)</button>
             </div>
           </div>
 
           <div id="registeredFacesSection" class="mt-3 pt-2 border-top text-start mx-auto d-none" style="max-width:310px;">
             <button type="button" class="btn btn-outline-secondary btn-sm w-100 fw-bold d-flex justify-content-between align-items-center" onclick="toggleSupListDrawer()">
-              <span><i class="fa-solid fa-user-shield me-1 text-danger"></i>Registered Supervisors (<span id="faceCountBadge">0</span>)</span>
+              <span><i class="fa-solid fa-user-shield me-1 text-danger"></i>Registered Supervisors (<span id="faceCountBadge">0 / 5</span>)</span>
               <i class="fa-solid fa-chevron-down" id="supDrawerChevron"></i>
             </button>
             <div id="registeredFacesBox" class="d-none mt-2 p-2 bg-light border rounded">
@@ -288,8 +287,10 @@
 
   <script>
     const API_URL = "https://script.google.com/macros/s/AKfycbyTMnYv-UpwMECFwCqn9aMNIPG5d9E_Uk2AFMMBNpdGfaSly5yBg_y1jbcxeKy0kYFlcQ/exec";
-    const STRICT_MATCH_THRESHOLD = 0.38;
-    const DUPLICATE_FACE_THRESHOLD = 0.30; // Bawal mag-register ulit kung kamukha ng naka-save na
+    const STRICT_MATCH_THRESHOLD = 0.33;
+    const DUPLICATE_FACE_THRESHOLD = 0.30; // Exact same person lang ang ibo-block, hindi ang magkamukha
+    const MAX_SUPERVISOR_FACES = 5;
+    const MIN_FACE_BOX_PX = 95;
     const BREAK_COOLDOWN_MS = 60 * 1000;     // 1 minute cooldown sa Break In/Out
     const PROD_OUT_COOLDOWN_MS = 20 * 1000;  // 20 seconds cooldown sa Production Out
     const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -300,6 +301,7 @@
     let busy = false, cameraOn = false;
     let bioStream = null, bioLoopActive = false, isEnrollingNow = false;
     let lastBioActivityMs = Date.now(), idleCheckTimer = null;
+    let consecutiveMatchId = "", consecutiveMatchCount = 0;
     let facing = "user", camId = "";
     try { camId = localStorage.getItem("frontCamId") || ""; } catch (e) {}
     let audioCtx = null;
@@ -447,7 +449,6 @@
       preloadEmployees(); renderEnrolledEmployees(); syncFacesFromCloud(); updateProdOutStatusUI();
       setTimeout(() => { loadFaceModels().catch(() => {}); }, 300);
 
-      // Stop Supervisor camera automatically when Supervisor modal closes
       const pinModalEl = $("pinModal");
       if (pinModalEl) {
         pinModalEl.addEventListener("hidden.bs.modal", function () {
@@ -535,7 +536,7 @@
       $("enrolledDrawerChevron").className = d.classList.contains("d-none") ? "fa-solid fa-chevron-down" : "fa-solid fa-chevron-up";
     }
 
-    /* ---------- ENROLL EMPLOYEE FACE (NO MULTIPLE REGISTRATION + AUTO-CLOSE CAMERA) ---------- */
+    /* ---------- ENROLL EMPLOYEE FACE ---------- */
     async function enrollEmployeeFace() {
       const id = $("enrollEmpId").value.trim(), pin = $("enrollPin").value.trim(), st = $("enrollStatus");
       if (!id || !pin) {
@@ -546,7 +547,6 @@
       }
 
       const existingList = getEnrolledEmployees();
-      // 1. Block duplicate Employee ID
       if (existingList.some(x => String(x.id).trim() === id)) {
         feedback(false);
         st.textContent = `Nakarehistro na ang Employee ID ${id}! I-delete muna sa listahan kung papalitan.`;
@@ -570,7 +570,7 @@
       try {
         await loadFaceModels();
         const det = await faceapi
-          .detectSingleFace($("bioVideo"), new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.60 }))
+          .detectSingleFace($("bioVideo"), new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.70 }))
           .withFaceLandmarks()
           .withFaceDescriptor();
 
@@ -581,13 +581,12 @@
           return;
         }
 
-        // 2. Block duplicate Face (kahit ibang ID ang ilagay)
         for (let i = 0; i < existingList.length; i++) {
           const dist = euclideanDist(det.descriptor, existingList[i].descriptor);
           if (dist <= DUPLICATE_FACE_THRESHOLD) {
             isEnrollingNow = false;
             feedback(false);
-            st.textContent = `Nakarehistro na ang mukhang ito sa ID ${existingList[i].id} (${existingList[i].name})! Bawal ang multiple registration.`;
+            st.textContent = `Nakarehistro na ang mukhang ito sa ID ${existingList[i].id} (${existingList[i].name})!`;
             st.className = "small fw-bold text-danger mb-2";
             return;
           }
@@ -597,7 +596,7 @@
         existingList.push({ id: id, name: empName, descriptor: Array.from(det.descriptor) });
         saveEnrolledEmployees(existingList);
 
-        setEmpCooldown(id, "prodout"); // 20s cooldown
+        setEmpCooldown(id, "prodout");
         isEnrollingNow = false;
         stopBioCamera();
 
@@ -671,6 +670,7 @@
 
     function stopBioCamera(msg) {
       cameraOn = false; bioLoopActive = false;
+      consecutiveMatchId = ""; consecutiveMatchCount = 0;
       if (idleCheckTimer) clearInterval(idleCheckTimer);
       if (bioStream) { bioStream.getTracks().forEach(t => t.stop()); bioStream = null; }
       $("bioVideo").srcObject = null; $("bioOverlayText").textContent = "Camera Off";
@@ -706,8 +706,12 @@
           try {
             const enrolled = getEnrolledEmployees();
             if (enrolled.length > 0 && faceModelsLoaded) {
-              const det = await faceapi.detectSingleFace($("bioVideo"), new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.60 })).withFaceLandmarks().withFaceDescriptor();
-              if (det) {
+              const det = await faceapi
+                .detectSingleFace($("bioVideo"), new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.72 }))
+                .withFaceLandmarks()
+                .withFaceDescriptor();
+
+              if (det && det.detection.box.width >= MIN_FACE_BOX_PX) {
                 resetBioIdleTimer();
                 let bestMatch = null, bestDist = 1.0, secondDist = 1.0;
                 for (let i = 0; i < enrolled.length; i++) {
@@ -715,24 +719,44 @@
                   if (dist < bestDist) { secondDist = bestDist; bestDist = dist; bestMatch = enrolled[i]; }
                   else if (dist < secondDist) { secondDist = dist; }
                 }
-                const marginOk = enrolled.length === 1 || (secondDist - bestDist >= 0.04);
+                const marginOk = enrolled.length === 1 || (secondDist - bestDist >= 0.06);
                 if (bestMatch && bestDist <= STRICT_MATCH_THRESHOLD && marginOk) {
-                  const waitSec = getEmpCooldownRemainingSec(bestMatch.id);
-                  if (waitSec > 0) {
-                    $("bioFaceGuide").style.borderColor = "#38bdf8";
-                    $("bioOverlayText").textContent = `Already Scanned (${waitSec}s cooldown)`;
+                  if (consecutiveMatchId === bestMatch.id) {
+                    consecutiveMatchCount++;
                   } else {
-                    $("bioFaceGuide").style.borderColor = "#22c55e";
-                    $("bioOverlayText").textContent = `${bestMatch.id} - ${empCache[bestMatch.id] || bestMatch.name}`;
-                    processScan(bestMatch.id);
+                    consecutiveMatchId = bestMatch.id;
+                    consecutiveMatchCount = 1;
+                  }
+
+                  if (consecutiveMatchCount >= 2) {
+                    consecutiveMatchId = "";
+                    consecutiveMatchCount = 0;
+                    const waitSec = getEmpCooldownRemainingSec(bestMatch.id);
+                    if (waitSec > 0) {
+                      $("bioFaceGuide").style.borderColor = "#38bdf8";
+                      $("bioOverlayText").textContent = `Already Scanned (${waitSec}s cooldown)`;
+                    } else {
+                      $("bioFaceGuide").style.borderColor = "#22c55e";
+                      $("bioOverlayText").textContent = `${bestMatch.id} - ${empCache[bestMatch.id] || bestMatch.name}`;
+                      processScan(bestMatch.id);
+                    }
+                  } else {
+                    $("bioFaceGuide").style.borderColor = "#38bdf8";
+                    $("bioOverlayText").textContent = "Verifying face...";
                   }
                 } else {
+                  consecutiveMatchId = "";
+                  consecutiveMatchCount = 0;
                   $("bioFaceGuide").style.borderColor = "#f59e0b";
                   $("bioOverlayText").textContent = "Face not recognized";
                 }
               } else {
+                consecutiveMatchId = "";
+                consecutiveMatchCount = 0;
                 $("bioFaceGuide").style.borderColor = "rgba(255,255,255,0.75)";
-                $("bioOverlayText").textContent = currentScanMode === "prodout" ? "PRODUCTION OUT MODE - Align Face" : "BREAK MODE - Align Face";
+                $("bioOverlayText").textContent = det
+                  ? "Ilapit ang mukha sa bilog"
+                  : (currentScanMode === "prodout" ? "PRODUCTION OUT MODE - Align Face" : "BREAK MODE - Align Face");
               }
             }
           } catch (e) {}
@@ -760,7 +784,7 @@
         if (!st.open) {
           setEmpCooldown(id, "prodout");
           feedback(false);
-          speakLoud("IT IS NOT YET YOUR TIME TO TIME OUT");
+          speakLoud("Not yet time for production out.");
           setResult(
             `<div class="text-danger fw-bold">${ERR}HINDI PA ORAS NG PRODUCTION OUT!</div>` +
             `<div class="small text-dark mt-1">Pwede lang mag-scan pagsapit ng <b>${esc(st.nextLabel)}</b> (${st.minsLeft} mins pa).</div>`
@@ -820,7 +844,6 @@
               `<div class="small text-secondary fw-bold">${esc(res.action)} &bull; ${esc(res.time)}</div>` +
               `<div class="badge bg-success mt-1">${esc(res.remarks)}</div>`
             );
-            
           } else {
             const isOut = String(res.action || "").toUpperCase().indexOf("BREAK OUT") !== -1;
             empLastBreakCache[id] = { action: isOut ? "OUT" : "IN", ts: Date.now() };
@@ -868,7 +891,7 @@
         .catch(() => setResult(ERR + "Connection error."));
     }
 
-    /* ---------- SUPERVISOR CAMERA, AUTO-LOGIN & NO-DUPLICATE REGISTRATION ---------- */
+    /* ---------- SUPERVISOR CAMERA, AUTO-LOGIN & NO-DUPLICATE REGISTRATION (MAX 5) ---------- */
     let activeDashPin = "", dashData = null, dashFilter = "ALL";
     let supStream = null, supScanActive = false;
 
@@ -883,7 +906,7 @@
       const list = getSavedFaceProfiles(), sec = $("registeredFacesSection");
       if (!list.length) { sec.classList.add("d-none"); return; }
       sec.classList.remove("d-none");
-      $("faceCountBadge").textContent = list.length;
+      $("faceCountBadge").textContent = list.length + " / " + MAX_SUPERVISOR_FACES;
       $("registeredFacesList").innerHTML = list.map((p, idx) =>
         `<div class="list-group-item d-flex justify-content-between align-items-center px-1 py-1">
           <span><b>${esc(p.label)}</b></span>
@@ -906,7 +929,6 @@
     }
 
     async function startSupervisorLoginCamera() {
-      // I-pause muna ang main bio camera para hindi mag-agawan ang dalawang camera sa device
       if (cameraOn) stopBioCamera();
 
       const statusEl = $("faceStatusText");
@@ -933,7 +955,7 @@
         while (supScanActive && supStream) {
           if ($("faceVideo").readyState >= 2) {
             const det = await faceapi
-              .detectSingleFace($("faceVideo"), new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.60 }))
+              .detectSingleFace($("faceVideo"), new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.70 }))
               .withFaceLandmarks()
               .withFaceDescriptor();
 
@@ -981,20 +1003,30 @@
 
       errEl.classList.add("d-none");
       if (!pin) {
+        errEl.className = "text-danger small fw-bold mb-2";
         errEl.textContent = "Enter Supervisor PIN first.";
         errEl.classList.remove("d-none");
         return;
       }
       if (!label) {
+        errEl.className = "text-danger small fw-bold mb-2";
         errEl.textContent = "Enter Supervisor Name / Label first.";
         errEl.classList.remove("d-none");
         return;
       }
 
       const profiles = getSavedFaceProfiles();
-      // 1. Block duplicate Supervisor Name/Label
+      if (profiles.length >= MAX_SUPERVISOR_FACES) {
+        feedback(false);
+        errEl.className = "text-danger small fw-bold mb-2";
+        errEl.textContent = `Puno na ang Dashboard Face Bio (${MAX_SUPERVISOR_FACES}/${MAX_SUPERVISOR_FACES} Supervisors)! Mag-delete muna ng isa bago magdagdag.`;
+        errEl.classList.remove("d-none");
+        return;
+      }
+
       if (profiles.some(p => String(p.label || "").trim().toLowerCase() === label.toLowerCase())) {
         feedback(false);
+        errEl.className = "text-danger small fw-bold mb-2";
         errEl.textContent = `Nakarehistro na si "${label}" sa Dashboard! Bawal ang multiple registration.`;
         errEl.classList.remove("d-none");
         return;
@@ -1003,12 +1035,12 @@
       try {
         const res = await fetch(`${API_URL}?action=dashboard&pin=${encodeURIComponent(pin)}`).then(r => r.json());
         if (!res || !res.success) {
+          errEl.className = "text-danger small fw-bold mb-2";
           errEl.textContent = "Wrong Supervisor PIN.";
           errEl.classList.remove("d-none");
           return;
         }
 
-        // Pause auto-login loop while capturing registration frame
         supScanActive = false;
         if (!supStream) {
           supStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
@@ -1021,21 +1053,22 @@
         await loadFaceModels();
 
         const det = await faceapi
-          .detectSingleFace($("faceVideo"), new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.60 }))
+          .detectSingleFace($("faceVideo"), new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.70 }))
           .withFaceLandmarks()
           .withFaceDescriptor();
 
         if (!det) {
+          errEl.className = "text-danger small fw-bold mb-2";
           errEl.textContent = "No clear face detected. Position your face in the circle and try again.";
           errEl.classList.remove("d-none");
           return;
         }
 
-        // 2. Block duplicate Supervisor Face (kahit ibang pangalan ang ilagay)
         for (let i = 0; i < profiles.length; i++) {
           const dist = euclideanDist(det.descriptor, profiles[i].descriptor);
           if (dist <= DUPLICATE_FACE_THRESHOLD) {
             feedback(false);
+            errEl.className = "text-danger small fw-bold mb-2";
             errEl.textContent = `Nakarehistro na ang mukhang ito bilang "${profiles[i].label}"! Hindi na pwede mag-register ulit.`;
             errEl.classList.remove("d-none");
             return;
@@ -1050,11 +1083,12 @@
         feedback(true);
         $("faceLabelInput").value = "";
         errEl.className = "text-success small fw-bold mb-2";
-        errEl.textContent = `Registered "${label}"! Camera closed. Bawal na ang duplicate registration.`;
+        errEl.textContent = `Registered "${label}" (${profiles.length}/${MAX_SUPERVISOR_FACES})! Camera closed.`;
         errEl.classList.remove("d-none");
         statusEl.className = "fw-bold text-success small mb-2";
         statusEl.textContent = "Registration Complete!";
       } catch (e) {
+        errEl.className = "text-danger small fw-bold mb-2";
         errEl.textContent = "Error: " + e.message;
         errEl.classList.remove("d-none");
       }
